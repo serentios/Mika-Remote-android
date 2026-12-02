@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1F3A3D">
+<title>Mika Remote</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+  :root { --ink:#1E2A2B; --muted:#5A6566; --teal:#2F6F73; --teal-dark:#1F4E51; --orange:#B85E16; --bg:#F4F6F6; --card:#FFFFFF; --line:#D5DCDD; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--ink); }
+  header { background: var(--teal-dark); color:#fff; padding: 14px 16px; display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  header h1 { margin:0; font-size: 20px; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:5px; background:#999; margin-right:6px; }
+  .dot.ok { background:#5CC98B; } .dot.bad { background:#F08A6A; }
+  main { max-width: 640px; margin: 0 auto; padding: 16px; display:flex; flex-direction:column; gap:16px; }
+  section { background: var(--card); border:1px solid var(--line); border-radius: 14px; padding: 16px; display:flex; flex-direction:column; gap:10px; }
+  h2 { margin:0; font-size: 17px; }
+  label { font-weight: 600; font-size: 15px; }
+  textarea, input { width:100%; font: inherit; font-size: 16px; padding: 12px; border:1px solid var(--line); border-radius: 10px; }
+  textarea { min-height: 96px; resize: vertical; }
+  button { font: inherit; font-size: 16px; font-weight: 600; min-height: 44px; padding: 10px 16px; border-radius: 10px; border: none; background: var(--teal); color:#fff; cursor:pointer; }
+  button.secondary { background:#E6EEEE; color: var(--teal-dark); }
+  button.warn { background:#FBE7DA; color:#8A3412; }
+  button:disabled { opacity:.5; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  .task { border:1px solid var(--line); border-radius: 12px; padding: 12px; display:flex; flex-direction:column; gap:8px; }
+  .task .meta { font-size: 13px; color: var(--muted); }
+  .badge { display:inline-block; font-size: 13px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background:#E6EEEE; color: var(--teal-dark); }
+  .question { background:#FDF1E6; border-radius: 10px; padding: 10px; font-size: 15px; }
+  pre { white-space: pre-wrap; word-break: break-word; background:#F4F6F6; border-radius: 10px; padding: 10px; font-size: 13px; margin:0; max-height: 240px; overflow:auto; }
+  .msg { font-size: 14px; color: var(--muted); }
+  .msg.err { color:#8A3412; }
+  .hidden { display:none !important; }
+  details summary { cursor:pointer; font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mika Remote</h1>
+  <div id="conn" class="msg" style="color:#E3F0EF"><span class="dot"></span>Not connected</div>
+</header>
+
+<main>
+  <section id="login">
+    <h2>Log in</h2>
+    <label for="pin">PIN</label>
+    <input id="pin" type="password" inputmode="numeric" autocomplete="current-password">
+    <button id="loginBtn" type="button">Log in</button>
+    <div id="loginMsg" class="msg" role="status"></div>
+  </section>
+
+  <div id="app" class="hidden" style="display:flex; flex-direction:column; gap:16px">
+    <section>
+      <h2>New task for Mika</h2>
+      <label for="task">What should Mika do?</label>
+      <textarea id="task" placeholder="e.g. Open Pinterest and schedule the 2 pins in the TASK/pins/week-01 folder using captions.txt"></textarea>
+      <div class="row">
+        <button id="runBtn" type="button">Send to Mika</button>
+      </div>
+      <div id="runMsg" class="msg" role="status"></div>
+    </section>
+
+    <section>
+      <div class="row" style="justify-content:space-between; align-items:center">
+        <h2>Tasks</h2>
+        <button id="refreshBtn" type="button" class="secondary">Refresh</button>
+      </div>
+      <div id="tasks" class="row" style="flex-direction:column"></div>
+      <div id="tasksMsg" class="msg" role="status"></div>
+    </section>
+
+    <section>
+      <details>
+        <summary>Advanced: Mika's tools</summary>
+        <p class="msg">For troubleshooting. Shows the tools Mika offers and lets you call one with raw JSON.</p>
+        <button id="toolsBtn" type="button" class="secondary">Show tools</button>
+        <pre id="toolsOut" class="hidden"></pre>
+        <label for="callName">Tool name</label>
+        <input id="callName" placeholder="mika_task_status">
+        <label for="callArgs">Arguments (JSON)</label>
+        <textarea id="callArgs" placeholder='{"task_id": "..."}'></textarea>
+        <button id="callBtn" type="button" class="secondary">Call tool</button>
+        <pre id="callOut" class="hidden"></pre>
+      </details>
+    </section>
+
+    <div class="row"><button id="logoutBtn" type="button" class="secondary">Log out</button></div>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+  };
+  const res = await fetch(path, opts);
+  let data = {};
+  try { data = await res.json(); } catch (e) {}
+  if (res.status === 401 && path !== "/api/login") { showLogin(); }
+  if (!res.ok) throw new Error(data.error || ("Error " + res.status));
+  return data;
+}
+
+function showLogin() { $("login").classList.remove("hidden"); $("app").classList.add("hidden"); }
+function showApp() { $("login").classList.add("hidden"); $("app").classList.remove("hidden"); }
+
+function setConn(ok, text) {
+  const el = $("conn"); el.textContent = "";
+  const dot = document.createElement("span"); dot.className = "dot " + (ok ? "ok" : "bad");
+  el.appendChild(dot); el.appendChild(document.createTextNode(text));
+}
+
+async function checkStatus() {
+  try {
+    const s = await api("/api/status");
+    if (s.connected) setConn(true, "Mika connected"); else setConn(false, s.error || "Mika not reachable");
+    showApp();
+    return true;
+  } catch (e) { return false; }
+}
+
+// Mika's task fields are read flexibly, since its format may change.
+function pick(obj, keys) {
+  for (const k of keys) if (obj && obj[k] !== undefined && obj[k] !== null && obj[k] !== "") return obj[k];
+  return undefined;
+}
+
+function taskList(result) {
+  if (Array.isArray(result)) return result;
+  if (result && typeof result === "object") {
+    const arr = pick(result, ["tasks", "items", "results", "data"]);
+    if (Array.isArray(arr)) return arr;
+  }
+  return null;
+}
+
+function renderTask(t) {
+  const box = document.createElement("div"); box.className = "task";
+  const id = String(pick(t, ["task_id", "taskId", "id"]) ?? "");
+  const status = pick(t, ["status", "state", "phase"]);
+  const title = pick(t, ["task", "prompt", "title", "goal", "description", "instruction"]);
+  const question = pick(t, ["question", "pending_question", "ask", "awaiting", "needs_input"]);
+  const summary = pick(t, ["summary", "result", "output", "message", "last_message"]);
+
+  const top = document.createElement("div"); top.className = "row"; top.style.alignItems = "center";
+  if (status) { const b = document.createElement("span"); b.className = "badge"; b.textContent = String(status); top.appendChild(b); }
+  const meta = document.createElement("span"); meta.className = "meta"; meta.textContent = id ? "Task " + id : "Task";
+  top.appendChild(meta); box.appendChild(top);
+
+  if (title) { const p = document.createElement("div"); p.textContent = String(title); box.appendChild(p); }
+  if (summary && typeof summary !== "object") { const s = document.createElement("div"); s.className = "meta"; s.textContent = String(summary); box.appendChild(s); }
+
+  if (question) {
+    const q = document.createElement("div"); q.className = "question";
+    q.textContent = "Mika asks: " + (typeof question === "object" ? JSON.stringify(question) : String(question));
+    box.appendChild(q);
+    const input = document.createElement("input"); input.placeholder = "Your answer"; input.setAttribute("aria-label", "Answer for task " + id);
+    const send = document.createElement("button"); send.type = "button"; send.textContent = "Send answer";
+    send.onclick = async () => {
+      send.disabled = true;
+      try { await api("/api/answer", {id, answer: input.value}); loadTasks(); }
+      catch (e) { alert(e.message); }
+      send.disabled = false;
+    };
+    box.appendChild(input); box.appendChild(send);
+  }
+
+  const actions = document.createElement("div"); actions.className = "row";
+  const details = document.createElement("pre"); details.className = "hidden";
+  const more = document.createElement("button"); more.type = "button"; more.className = "secondary"; more.textContent = "Details";
+  more.onclick = async () => {
+    if (!details.classList.contains("hidden")) { details.classList.add("hidden"); return; }
+    details.textContent = "Loading…"; details.classList.remove("hidden");
+    try { const r = await api("/api/task-status", {id}); details.textContent = JSON.stringify(r.result, null, 2); }
+    catch (e) { details.textContent = e.message; }
+  };
+  const cancel = document.createElement("button"); cancel.type = "button"; cancel.className = "warn"; cancel.textContent = "Cancel";
+  cancel.onclick = async () => {
+    if (!confirm("Cancel this task?")) return;
+    try { await api("/api/cancel", {id}); loadTasks(); } catch (e) { alert(e.message); }
+  };
+  if (id) { actions.appendChild(more); actions.appendChild(cancel); }
+  box.appendChild(actions); box.appendChild(details);
+  return box;
+}
+
+async function loadTasks() {
+  $("tasksMsg").textContent = "";
+  try {
+    const r = await api("/api/tasks");
+    const list = taskList(r.result);
+    const wrap = $("tasks"); wrap.textContent = "";
+    if (list) {
+      if (!list.length) $("tasksMsg").textContent = "No tasks yet.";
+      list.slice().reverse().forEach((t) => wrap.appendChild(renderTask(t)));
+    } else {
+      const pre = document.createElement("pre");
+      pre.textContent = typeof r.result === "string" ? r.result : JSON.stringify(r.result, null, 2);
+      wrap.appendChild(pre);
+    }
+  } catch (e) { $("tasksMsg").textContent = e.message; $("tasksMsg").className = "msg err"; }
+}
+
+$("loginBtn").onclick = async () => {
+  $("loginMsg").textContent = "";
+  try { await api("/api/login", {pin: $("pin").value}); $("pin").value = ""; await checkStatus(); loadTasks(); startPolling(); }
+  catch (e) { $("loginMsg").textContent = e.message; $("loginMsg").className = "msg err"; }
+};
+$("pin").addEventListener("keydown", (e) => { if (e.key === "Enter") $("loginBtn").click(); });
+
+$("runBtn").onclick = async () => {
+  const text = $("task").value.trim();
+  if (!text) { $("runMsg").textContent = "Type a task first."; return; }
+  $("runBtn").disabled = true; $("runMsg").className = "msg"; $("runMsg").textContent = "Sending…";
+  try { await api("/api/run", {task: text}); $("task").value = ""; $("runMsg").textContent = "Sent. Mika is on it."; loadTasks(); }
+  catch (e) { $("runMsg").textContent = e.message; $("runMsg").className = "msg err"; }
+  $("runBtn").disabled = false;
+};
+$("refreshBtn").onclick = loadTasks;
+$("logoutBtn").onclick = async () => { await api("/api/logout", {}); showLogin(); };
+
+$("toolsBtn").onclick = async () => {
+  const out = $("toolsOut"); out.classList.remove("hidden"); out.textContent = "Loading…";
+  try { const r = await api("/api/tools"); out.textContent = JSON.stringify(r.tools.map(t => ({name: t.name, description: t.description, inputSchema: t.inputSchema})), null, 2); }
+  catch (e) { out.textContent = e.message; }
+};
+$("callBtn").onclick = async () => {
+  const out = $("callOut"); out.classList.remove("hidden");
+  let args;
+  try { args = JSON.parse($("callArgs").value || "{}"); } catch (e) { out.textContent = "Arguments aren't valid JSON."; return; }
+  try { const r = await api("/api/call", {name: $("callName").value.trim(), arguments: args}); out.textContent = JSON.stringify(r.result, null, 2); }
+  catch (e) { out.textContent = e.message; }
+};
+
+let polling = null;
+function startPolling() {
+  if (polling) return;
+  polling = setInterval(() => { if (!document.hidden && !$("app").classList.contains("hidden")) loadTasks(); }, 10000);
+}
+
+(async () => {
+  if (await checkStatus()) { loadTasks(); startPolling(); }
+  else showLogin();
+})();
+</script>
+</body>
+</html>
